@@ -191,7 +191,8 @@ body {
   position: sticky; top: 0;
   z-index: 50;
 }
-.topbar-left { display: flex; align-items: center; gap: 16px; }
+.topbar-left { display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1; }
+.topbar-left > div:last-child { min-width: 0; overflow: hidden; }
 .hamburger {
   display: none; flex-direction: column; gap: 5px;
   background: none; border: none; cursor: pointer;
@@ -232,7 +233,7 @@ body {
 }
 .page-subtitle { font-size: 0.75rem; color: var(--text-muted); margin-top: 1px; }
 
-.topbar-right { display: flex; align-items: center; gap: 16px; }
+.topbar-right { display: flex; align-items: center; gap: 16px; flex-shrink: 0; }
 .clock-widget { text-align: right; }
 .clock-time {
   display: block; font-family: var(--font-mono);
@@ -797,8 +798,9 @@ section { padding: 20px 28px; }
   .inst-logo { height: 32px; }
   .inst-logo-himato { height: 28px; }
   .topbar-divider { height: 24px; }
-  .page-title { font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .clock-time { font-size: 0.85rem; }
+  .page-title { font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .topbar-right { gap: 8px; }
+  .clock-widget { display: none; }
   .refresh-btn { width: 34px; height: 34px; }
   .section-overview { padding: 16px; }
   .sensor-grid, .control-grid { grid-template-columns: 1fr; }
