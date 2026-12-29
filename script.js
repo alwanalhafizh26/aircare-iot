@@ -27,7 +27,9 @@ const STATE = {
   alertCount : 0,
   mqttConnected : false,
   realMode   : false,   // true = pakai data ESP32, false = demo/simulasi
-  lastRealData: null
+  lastRealData: null,
+  lastModeChangeTs : 0,
+  lastManualCmdTs  : 0
 };
 
 const THRESHOLDS = {
@@ -151,9 +153,18 @@ function handleSensorData(data) {
   STATE.sensors.light       = parseFloat(light);
   STATE.lastRealData        = new Date();
 
-  // Sinkronisasi telemetri aktuator ESP32 jika mode otomatis aktif
+  // Sinkronisasi mode dari ESP32 jika tidak baru saja diubah dari web (grace 4 detik)
+  if ((data.mode === 'auto' || data.mode === 'manual') && (Date.now() - STATE.lastModeChangeTs > 4000)) {
+    const incomingAuto = (data.mode === 'auto');
+    if (incomingAuto !== STATE.autoMode) {
+      window.setControlMode(data.mode, false);
+    }
+  }
+
+  // Sinkronisasi telemetri aktuator ESP32
   const hasTelemetry = data.fan !== undefined || data.servo !== undefined || data.buzzer !== undefined;
-  if (STATE.autoMode && hasTelemetry) {
+  const shouldSyncTelemetry = hasTelemetry && (STATE.autoMode || (Date.now() - STATE.lastManualCmdTs > 2500));
+  if (shouldSyncTelemetry) {
     if (data.fan !== undefined) {
       const pwm = Number(data.fan);
       if (pwm <= 0) {
@@ -173,7 +184,7 @@ function handleSensorData(data) {
     if (data.buzzer !== undefined) {
       STATE.buzzer.on = Boolean(Number(data.buzzer));
     }
-  } else {
+  } else if (!hasTelemetry && STATE.autoMode) {
     applyAutoMode();
   }
 
@@ -524,6 +535,8 @@ function updateControls() {
   document.getElementById('servoToggle').checked           = servo.on;
   document.getElementById('servoAngleVal').textContent     = servo.angle + '°';
   document.getElementById('servoSlider').value             = servo.angle;
+  document.getElementById('servoCloseBtn')?.classList.toggle('active-preset', servo.angle === 0);
+  document.getElementById('servoOpenBtn')?.classList.toggle('active-preset', servo.angle === 90);
 
   const buzzerText = document.getElementById('buzzerStatusText');
   document.getElementById('buzzerToggle').checked          = buzzer.on;
@@ -650,7 +663,9 @@ function updateDashboard() {
     simulateSensors();
     pushHistory();
   }
-  applyAutoMode();
+  if (STATE.autoMode && !STATE.realMode) {
+    applyAutoMode();
+  }
   const score  = getAirQualityScore(STATE.sensors.mq135, STATE.sensors.temperature, STATE.sensors.humidity);
   const alerts = checkAlerts();
   updateOverview(score, alerts);
@@ -701,19 +716,55 @@ document.getElementById('clearAlertsBtn')?.addEventListener('click', () => {
   STATE.alerts = []; STATE.alertCount = 0; updateAlertsLog([]);
 });
 
-// Auto mode toggle
-document.getElementById('autoModeToggle')?.addEventListener('change', function () {
-  STATE.autoMode = this.checked;
-  document.getElementById('autoStatusCard').style.opacity  = this.checked ? '1' : '0.5';
-  document.getElementById('servoSlider').disabled  = this.checked;
-  document.getElementById('servoToggle').disabled  = this.checked;
-  document.getElementById('fanToggle').disabled    = this.checked;
-});
+// Mode kontrol: AUTO (Fuzzy 18 Rule) vs MANUAL (Web)
+window.setControlMode = function(mode, shouldPublish = true) {
+  const isAuto = (mode === 'auto');
+  STATE.autoMode = isAuto;
+
+  document.getElementById('btnModeAuto')?.classList.toggle('active', isAuto);
+  document.getElementById('btnModeManual')?.classList.toggle('active', !isAuto);
+  document.getElementById('btnModeManual')?.classList.toggle('active-manual', !isAuto);
+
+  const banner = document.getElementById('modeStatusInfo');
+  if (banner) {
+    banner.className = `mode-status-banner ${isAuto ? 'mode-auto' : 'mode-manual'}`;
+    banner.innerHTML = isAuto
+      ? '🤖 <strong>Mode Otomatis (Fuzzy 18 Rule)</strong> aktif — aktuator mengikuti hasil perhitungan sensor. Pilih <strong>Manual</strong> untuk mengendalikan kipas, servo, dan buzzer sendiri.'
+      : '🕹️ <strong>Mode Manual</strong> aktif — kamu bebas menyalakan/mematikan <strong>Kipas</strong>, <strong>Servo</strong>, dan <strong>Buzzer</strong> dari tombol di bawah. Sensor tetap dipantau.';
+  }
+
+  // Kunci/buka semua kontrol manual
+  const controlIds = [
+    'fanToggle', 'fanSpeed1', 'fanSpeed2', 'fanSpeed3',
+    'servoToggle', 'servoCloseBtn', 'servoOpenBtn', 'servoSlider',
+    'buzzerToggle'
+  ];
+  controlIds.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = isAuto;
+  });
+
+  ['fanCard', 'servoCard', 'buzzerCard'].forEach(id => {
+    document.getElementById(id)?.classList.toggle('control-locked', isAuto);
+  });
+
+  const autoCard = document.getElementById('autoStatusCard');
+  if (autoCard) autoCard.style.opacity = isAuto ? '1' : '0.55';
+  const autoDesc = document.getElementById('autoStatusDesc');
+  if (autoDesc) autoDesc.textContent = isAuto ? 'Fuzzy Sugeno 18 Rule aktif' : 'Dijeda — kontrol manual aktif';
+
+  if (shouldPublish) {
+    STATE.lastModeChangeTs = Date.now();
+    publishControl('mode', { mode });
+  }
+  updateControls();
+};
 
 // Fan toggle
 document.getElementById('fanToggle')?.addEventListener('change', function () {
   if (!STATE.autoMode) {
     STATE.fan.on = this.checked;
+    STATE.lastManualCmdTs = Date.now();
     publishControl('fan', { status: this.checked ? 'on' : 'off', speed: STATE.fan.speed });
     updateControls();
   }
@@ -721,9 +772,11 @@ document.getElementById('fanToggle')?.addEventListener('change', function () {
 
 // Fan speed
 window.setFanSpeed = function(speed) {
-  STATE.fan.speed = speed;
   if (!STATE.autoMode) {
-    publishControl('fan', { status: STATE.fan.on ? 'on' : 'off', speed });
+    STATE.fan.speed = speed;
+    STATE.fan.on = true;
+    STATE.lastManualCmdTs = Date.now();
+    publishControl('fan', { status: 'on', speed });
     updateControls();
   }
 };
@@ -732,26 +785,52 @@ window.setFanSpeed = function(speed) {
 document.getElementById('servoToggle')?.addEventListener('change', function () {
   if (!STATE.autoMode) {
     STATE.servo.on = this.checked;
+    STATE.servo.angle = this.checked ? (STATE.servo.angle > 0 ? STATE.servo.angle : 90) : 0;
+    STATE.lastManualCmdTs = Date.now();
     publishControl('servo', { status: this.checked ? 'on' : 'off', angle: STATE.servo.angle });
+    updateControls();
   }
 });
 
-// Servo slider
-window.updateServoAngle = function(val) {
+// Servo preset (Tutup 0° / Buka 90°)
+window.setServoPreset = function(angle) {
   if (!STATE.autoMode) {
-    STATE.servo.angle = parseInt(val);
+    STATE.servo.angle = angle;
+    STATE.servo.on = angle > 0;
+    STATE.lastManualCmdTs = Date.now();
+    publishControl('servo', { status: angle > 0 ? 'on' : 'off', angle });
+    updateControls();
+  }
+};
+
+// Servo slider: preview saat digeser, kirim MQTT saat dilepas
+window.previewServoAngle = function(val) {
+  if (!STATE.autoMode) {
     document.getElementById('servoAngleVal').textContent = val + '°';
-    publishControl('servo', { angle: parseInt(val) });
   } else {
     document.getElementById('servoSlider').value = STATE.servo.angle;
   }
 };
 
+window.commitServoAngle = function(val) {
+  if (!STATE.autoMode) {
+    const angle = parseInt(val, 10);
+    STATE.servo.angle = angle;
+    STATE.servo.on = angle > 0;
+    STATE.lastManualCmdTs = Date.now();
+    publishControl('servo', { status: angle > 0 ? 'on' : 'off', angle });
+    updateControls();
+  }
+};
+
 // Buzzer toggle
 document.getElementById('buzzerToggle')?.addEventListener('change', function () {
-  STATE.buzzer.on = this.checked;
-  publishControl('buzzer', { status: this.checked ? 'on' : 'off' });
-  updateControls();
+  if (!STATE.autoMode) {
+    STATE.buzzer.on = this.checked;
+    STATE.lastManualCmdTs = Date.now();
+    publishControl('buzzer', { status: this.checked ? 'on' : 'off' });
+    updateControls();
+  }
 });
 
 // Time range filter — filter riwayat lokal
@@ -783,6 +862,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Pre-fill demo data sementara menunggu ESP32
     for (let i = 0; i < 10; i++) { simulateSensors(); pushHistory(); }
   }
+  // Set mode awal ke Auto (Fuzzy) agar tombol manual terkunci sampai dipilih Manual
+  setControlMode('auto', false);
   updateDashboard();
 
   // Koneksi langsung ke HiveMQ via WebSocket Secure (WSS)

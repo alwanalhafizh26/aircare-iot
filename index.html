@@ -364,13 +364,14 @@
     <section class="section-control">
       <div class="section-header">
         <h2 class="section-title">🎛️ Panel Kontrol Perangkat</h2>
-        <div class="auto-mode-wrap">
-          <span class="auto-label">Mode Otomatis</span>
-          <label class="toggle-switch" for="autoModeToggle">
-            <input type="checkbox" id="autoModeToggle" checked />
-            <span class="toggle-slider"></span>
-          </label>
+        <div class="mode-switcher" role="group" aria-label="Pilih Mode Kontrol">
+          <button type="button" class="mode-btn active" id="btnModeAuto" onclick="setControlMode('auto')">🤖 Auto (Fuzzy)</button>
+          <button type="button" class="mode-btn" id="btnModeManual" onclick="setControlMode('manual')">🕹️ Manual</button>
         </div>
+      </div>
+
+      <div class="mode-status-banner mode-auto" id="modeStatusInfo">
+        🤖 <strong>Mode Otomatis (Fuzzy 18 Rule)</strong> aktif — aktuator mengikuti hasil perhitungan sensor. Pilih <strong>Manual</strong> untuk mengendalikan kipas, servo, dan buzzer sendiri.
       </div>
 
       <div class="control-grid">
@@ -420,8 +421,12 @@
               <span class="servo-angle-label">Sudut Bukaan:</span>
               <span class="servo-angle-val" id="servoAngleVal">90°</span>
             </div>
+            <div class="servo-preset-btns">
+              <button type="button" class="preset-btn" id="servoCloseBtn" onclick="setServoPreset(0)">Tutup (0°)</button>
+              <button type="button" class="preset-btn active-preset" id="servoOpenBtn" onclick="setServoPreset(90)">Buka (90°)</button>
+            </div>
             <input type="range" class="servo-slider" id="servoSlider" min="0" max="180" value="90"
-              oninput="updateServoAngle(this.value)" />
+              oninput="previewServoAngle(this.value)" onchange="commitServoAngle(this.value)" />
           </div>
           <label class="toggle-switch" for="servoToggle">
             <input type="checkbox" id="servoToggle" checked />
@@ -454,7 +459,7 @@
             <span class="auto-s-icon">🤖</span>
             <div>
               <div class="control-name">Status Sistem Otomatis</div>
-              <div class="control-desc">Aksi berdasarkan sensor</div>
+              <div class="control-desc" id="autoStatusDesc">Fuzzy Sugeno 18 Rule aktif</div>
             </div>
           </div>
           <div class="auto-rules">
