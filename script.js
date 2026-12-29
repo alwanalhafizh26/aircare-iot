@@ -11,6 +11,8 @@ const TOPIC_SENSORS        = 'aircare/sensors';
 const TOPIC_CONTROL_PREFIX = 'aircare/control/';
 const HISTORY_STORAGE_KEY  = 'aircare_iot_history_v1';
 const MAX_RAW_HISTORY      = 500;
+const AUTH_VERIFY_HASH     = '8605833504a6ae60b391ea7b4b88b3677650dea259e74eec0bd6a189979e5ecc';
+const AUTH_STORAGE_KEY     = 'aircare_control_key_v1';
 
 // =============================================
 //  STATE & CONFIG
@@ -29,7 +31,10 @@ const STATE = {
   realMode   : false,   // true = pakai data ESP32, false = demo/simulasi
   lastRealData: null,
   lastModeChangeTs : 0,
-  lastManualCmdTs  : 0
+  lastManualCmdTs  : 0,
+  isAuthenticated  : false,
+  controlKey       : '',
+  pendingMode      : null
 };
 
 const THRESHOLDS = {
@@ -218,18 +223,149 @@ function handleSensorData(data) {
 }
 
 // =============================================
+//  AUTENTIKASI KONTROL (SHA-256, TANPA PLAINTEXT)
+// =============================================
+function sha256(input) {
+  function rightRotate(value, amount) {
+    return (value >>> amount) | (value << (32 - amount));
+  }
+  const str = unescape(encodeURIComponent(input));
+  const mathPow = Math.pow;
+  const maxWord = mathPow(2, 32);
+  let result = '';
+  const words = [];
+  const asciiBitLength = str.length * 8;
+
+  const initHash = sha256.h = sha256.h || [];
+  const k = sha256.k = sha256.k || [];
+  let primeCounter = k.length;
+
+  const isComposite = {};
+  for (let candidate = 2; primeCounter < 64; candidate++) {
+    if (!isComposite[candidate]) {
+      for (let i = 0; i < 313; i += candidate) isComposite[i] = candidate;
+      initHash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+      k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+    }
+  }
+
+  let padded = str + '\x80';
+  while ((padded.length % 64) - 56) padded += '\x00';
+  for (let i = 0; i < padded.length; i++) {
+    const j = padded.charCodeAt(i);
+    if (j >> 8) return '';
+    words[i >> 2] |= j << (((3 - i) % 4) * 8);
+  }
+  words[words.length] = (asciiBitLength / maxWord) | 0;
+  words[words.length] = asciiBitLength;
+
+  let hash = initHash.slice(0, 8);
+  for (let j = 0; j < words.length;) {
+    const w = words.slice(j, j += 16);
+    const oldHash = hash.slice(0);
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15], w2 = w[i - 2];
+      const a = hash[0], e = hash[4];
+      const temp1 = hash[7]
+        + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+        + ((e & hash[5]) ^ ((~e) & hash[6]))
+        + k[i]
+        + (w[i] = (i < 16) ? w[i] : (
+          w[i - 16]
+          + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+          + w[i - 7]
+          + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+        ) | 0);
+      const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+        + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+      hash = [(temp1 + temp2) | 0].concat(hash);
+      hash[4] = (hash[4] + temp1) | 0;
+      hash.length = 8;
+    }
+    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + oldHash[i]) | 0;
+  }
+  for (let i = 0; i < 8; i++) {
+    for (let j = 3; j + 1; j--) {
+      const b = (hash[i] >> (j * 8)) & 255;
+      result += (b < 16 ? '0' : '') + b.toString(16);
+    }
+  }
+  return result;
+}
+
+function restoreAuthSession() {
+  try {
+    const saved = sessionStorage.getItem(AUTH_STORAGE_KEY);
+    if (saved && sha256(saved) === AUTH_VERIFY_HASH) {
+      STATE.isAuthenticated = true;
+      STATE.controlKey      = saved;
+    } else if (saved) {
+      sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+  } catch (err) {
+    console.warn('⚠️ Gagal membaca sesi login:', err.message);
+  }
+}
+
+function openAuthModal(pendingMode = null) {
+  STATE.pendingMode = pendingMode;
+  const modal = document.getElementById('authModal');
+  const form  = document.getElementById('authForm');
+  const errEl = document.getElementById('authError');
+  const passInput = document.getElementById('authPassword');
+  if (form) form.reset();
+  if (passInput) passInput.type = 'password';
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  if (modal) {
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    setTimeout(() => document.getElementById('authUsername')?.focus(), 50);
+  }
+}
+
+function closeAuthModal() {
+  const modal = document.getElementById('authModal');
+  const errEl = document.getElementById('authError');
+  const passInput = document.getElementById('authPassword');
+  if (modal) {
+    modal.classList.remove('open');
+    modal.setAttribute('aria-hidden', 'true');
+  }
+  if (passInput) { passInput.value = ''; passInput.type = 'password'; }
+  if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+  STATE.pendingMode = null;
+}
+
+window.handleAuthButtonClick = function() {
+  if (STATE.isAuthenticated) {
+    STATE.isAuthenticated = false;
+    STATE.controlKey      = '';
+    try { sessionStorage.removeItem(AUTH_STORAGE_KEY); } catch (_) {}
+    window.setControlMode(STATE.autoMode ? 'auto' : 'manual', false);
+  } else {
+    openAuthModal(null);
+  }
+};
+
+// =============================================
 //  KIRIM PERINTAH KE ESP32 VIA MQTT WSS
 // =============================================
 function publishControl(device, payload) {
+  if (!STATE.isAuthenticated || !STATE.controlKey) {
+    console.warn(`🔒 Akses ditolak, silakan login sebelum mengirim perintah ${device}.`);
+    openAuthModal(null);
+    return;
+  }
   if (!mqttClient || !mqttClient.connected) {
     console.warn(`⚠️ MQTT belum terhubung, perintah ${device} tidak terkirim.`);
     return;
   }
   const topic   = `${TOPIC_CONTROL_PREFIX}${device}`;
-  const message = JSON.stringify({ ...payload, triggered_by: 'web' });
+  const safeLog = { ...payload, triggered_by: 'web' };
+  const message = JSON.stringify({ ...payload, key: STATE.controlKey, triggered_by: 'web' });
   mqttClient.publish(topic, message, { qos: 1 }, (err) => {
     if (err) console.error(`❌ Gagal kirim kontrol ${device}:`, err.message);
-    else console.log(`📤 Kontrol terkirim [${topic}]:`, message);
+    else console.log(`📤 Kontrol terkirim [${topic}]:`, safeLog);
   });
 }
 
@@ -716,10 +852,21 @@ document.getElementById('clearAlertsBtn')?.addEventListener('click', () => {
   STATE.alerts = []; STATE.alertCount = 0; updateAlertsLog([]);
 });
 
-// Mode kontrol: AUTO (Fuzzy 18 Rule) vs MANUAL (Web)
+// Mode kontrol: AUTO (Fuzzy 18 Rule) vs MANUAL (Web) — diproteksi login
 window.setControlMode = function(mode, shouldPublish = true) {
+  if (shouldPublish && !STATE.isAuthenticated) {
+    openAuthModal(mode);
+    return;
+  }
+
   const isAuto = (mode === 'auto');
   STATE.autoMode = isAuto;
+
+  const authBtn = document.getElementById('btnAuthToggle');
+  if (authBtn) {
+    authBtn.classList.toggle('unlocked', STATE.isAuthenticated);
+    authBtn.textContent = STATE.isAuthenticated ? '🔓 Kunci Kontrol' : '🔒 Login Kontrol';
+  }
 
   document.getElementById('btnModeAuto')?.classList.toggle('active', isAuto);
   document.getElementById('btnModeManual')?.classList.toggle('active', !isAuto);
@@ -727,13 +874,20 @@ window.setControlMode = function(mode, shouldPublish = true) {
 
   const banner = document.getElementById('modeStatusInfo');
   if (banner) {
-    banner.className = `mode-status-banner ${isAuto ? 'mode-auto' : 'mode-manual'}`;
-    banner.innerHTML = isAuto
-      ? '🤖 <strong>Mode Otomatis (Fuzzy 18 Rule)</strong> aktif — aktuator mengikuti hasil perhitungan sensor. Pilih <strong>Manual</strong> untuk mengendalikan kipas, servo, dan buzzer sendiri.'
-      : '🕹️ <strong>Mode Manual</strong> aktif — kamu bebas menyalakan/mematikan <strong>Kipas</strong>, <strong>Servo</strong>, dan <strong>Buzzer</strong> dari tombol di bawah. Sensor tetap dipantau.';
+    if (!STATE.isAuthenticated) {
+      banner.className = 'mode-status-banner mode-locked';
+      banner.innerHTML = `🔒 <strong>Kontrol Terkunci</strong> — Saat ini perangkat di mode <strong>${isAuto ? 'Auto (Fuzzy 18 Rule)' : 'Manual'}</strong>. Klik <strong>Login Kontrol</strong> atau tombol mode untuk masuk dengan username &amp; password.`;
+    } else if (isAuto) {
+      banner.className = 'mode-status-banner mode-auto';
+      banner.innerHTML = '🤖 <strong>Mode Otomatis (Fuzzy 18 Rule)</strong> aktif — aktuator mengikuti hasil perhitungan sensor. Pilih <strong>Manual</strong> untuk mengendalikan kipas, servo, dan buzzer sendiri.';
+    } else {
+      banner.className = 'mode-status-banner mode-manual';
+      banner.innerHTML = '🕹️ <strong>Mode Manual</strong> aktif — kamu bebas menyalakan/mematikan <strong>Kipas</strong>, <strong>Servo</strong>, dan <strong>Buzzer</strong> dari tombol di bawah. Sensor tetap dipantau.';
+    }
   }
 
-  // Kunci/buka semua kontrol manual
+  // Kunci semua kontrol jika mode Auto ATAU belum login
+  const controlsLocked = isAuto || !STATE.isAuthenticated;
   const controlIds = [
     'fanToggle', 'fanSpeed1', 'fanSpeed2', 'fanSpeed3',
     'servoToggle', 'servoCloseBtn', 'servoOpenBtn', 'servoSlider',
@@ -741,11 +895,11 @@ window.setControlMode = function(mode, shouldPublish = true) {
   ];
   controlIds.forEach(id => {
     const el = document.getElementById(id);
-    if (el) el.disabled = isAuto;
+    if (el) el.disabled = controlsLocked;
   });
 
   ['fanCard', 'servoCard', 'buzzerCard'].forEach(id => {
-    document.getElementById(id)?.classList.toggle('control-locked', isAuto);
+    document.getElementById(id)?.classList.toggle('control-locked', controlsLocked);
   });
 
   const autoCard = document.getElementById('autoStatusCard');
@@ -760,9 +914,57 @@ window.setControlMode = function(mode, shouldPublish = true) {
   updateControls();
 };
 
+// Event modal login
+document.getElementById('authForm')?.addEventListener('submit', function (e) {
+  e.preventDefault();
+  const username = document.getElementById('authUsername').value.trim().toLowerCase();
+  const password = document.getElementById('authPassword').value;
+  const candidateKey = sha256(`${username}:${password}`).slice(0, 16);
+  const verify = sha256(candidateKey);
+
+  if (verify === AUTH_VERIFY_HASH) {
+    STATE.isAuthenticated = true;
+    STATE.controlKey      = candidateKey;
+    try { sessionStorage.setItem(AUTH_STORAGE_KEY, candidateKey); } catch (_) {}
+    const nextMode = STATE.pendingMode;
+    closeAuthModal();
+    if (nextMode) {
+      window.setControlMode(nextMode, true);
+    } else {
+      window.setControlMode(STATE.autoMode ? 'auto' : 'manual', false);
+    }
+  } else {
+    const errEl = document.getElementById('authError');
+    if (errEl) {
+      errEl.textContent = 'Username atau password salah!';
+      errEl.style.display = 'block';
+    }
+    const passEl = document.getElementById('authPassword');
+    if (passEl) {
+      passEl.value = '';
+      passEl.focus();
+    }
+  }
+});
+
+document.getElementById('authCancelBtn')?.addEventListener('click', closeAuthModal);
+document.getElementById('authModal')?.addEventListener('click', function (e) {
+  if (e.target === this) closeAuthModal();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && document.getElementById('authModal')?.classList.contains('open')) {
+    closeAuthModal();
+  }
+});
+document.getElementById('togglePasswordBtn')?.addEventListener('click', () => {
+  const passEl = document.getElementById('authPassword');
+  if (!passEl) return;
+  passEl.type = passEl.type === 'password' ? 'text' : 'password';
+});
+
 // Fan toggle
 document.getElementById('fanToggle')?.addEventListener('change', function () {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     STATE.fan.on = this.checked;
     STATE.lastManualCmdTs = Date.now();
     publishControl('fan', { status: this.checked ? 'on' : 'off', speed: STATE.fan.speed });
@@ -772,7 +974,7 @@ document.getElementById('fanToggle')?.addEventListener('change', function () {
 
 // Fan speed
 window.setFanSpeed = function(speed) {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     STATE.fan.speed = speed;
     STATE.fan.on = true;
     STATE.lastManualCmdTs = Date.now();
@@ -783,7 +985,7 @@ window.setFanSpeed = function(speed) {
 
 // Servo toggle
 document.getElementById('servoToggle')?.addEventListener('change', function () {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     STATE.servo.on = this.checked;
     STATE.servo.angle = this.checked ? (STATE.servo.angle > 0 ? STATE.servo.angle : 90) : 0;
     STATE.lastManualCmdTs = Date.now();
@@ -794,7 +996,7 @@ document.getElementById('servoToggle')?.addEventListener('change', function () {
 
 // Servo preset (Tutup 0° / Buka 90°)
 window.setServoPreset = function(angle) {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     STATE.servo.angle = angle;
     STATE.servo.on = angle > 0;
     STATE.lastManualCmdTs = Date.now();
@@ -805,7 +1007,7 @@ window.setServoPreset = function(angle) {
 
 // Servo slider: preview saat digeser, kirim MQTT saat dilepas
 window.previewServoAngle = function(val) {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     document.getElementById('servoAngleVal').textContent = val + '°';
   } else {
     document.getElementById('servoSlider').value = STATE.servo.angle;
@@ -813,7 +1015,7 @@ window.previewServoAngle = function(val) {
 };
 
 window.commitServoAngle = function(val) {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     const angle = parseInt(val, 10);
     STATE.servo.angle = angle;
     STATE.servo.on = angle > 0;
@@ -825,7 +1027,7 @@ window.commitServoAngle = function(val) {
 
 // Buzzer toggle
 document.getElementById('buzzerToggle')?.addEventListener('change', function () {
-  if (!STATE.autoMode) {
+  if (!STATE.autoMode && STATE.isAuthenticated) {
     STATE.buzzer.on = this.checked;
     STATE.lastManualCmdTs = Date.now();
     publishControl('buzzer', { status: this.checked ? 'on' : 'off' });
@@ -862,7 +1064,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Pre-fill demo data sementara menunggu ESP32
     for (let i = 0; i < 10; i++) { simulateSensors(); pushHistory(); }
   }
-  // Set mode awal ke Auto (Fuzzy) agar tombol manual terkunci sampai dipilih Manual
+  // Pulihkan sesi login jika ada, lalu set mode awal ke Auto (Fuzzy)
+  restoreAuthSession();
   setControlMode('auto', false);
   updateDashboard();
 

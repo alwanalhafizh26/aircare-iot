@@ -13,7 +13,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap"
     rel="stylesheet" />
   <link rel="icon" type="image/jpeg" href="logo/PPNS.jpeg" />
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=3" />
   <!-- Chart.js -->
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <!-- MQTT.js — real-time langsung dari broker HiveMQ via WebSocket Secure (WSS) -->
@@ -364,9 +364,12 @@
     <section class="section-control">
       <div class="section-header">
         <h2 class="section-title">🎛️ Panel Kontrol Perangkat</h2>
-        <div class="mode-switcher" role="group" aria-label="Pilih Mode Kontrol">
-          <button type="button" class="mode-btn active" id="btnModeAuto" onclick="setControlMode('auto')">🤖 Auto (Fuzzy)</button>
-          <button type="button" class="mode-btn" id="btnModeManual" onclick="setControlMode('manual')">🕹️ Manual</button>
+        <div class="control-header-actions">
+          <button type="button" class="auth-toggle-btn" id="btnAuthToggle" onclick="handleAuthButtonClick()">🔒 Login Kontrol</button>
+          <div class="mode-switcher" role="group" aria-label="Pilih Mode Kontrol">
+            <button type="button" class="mode-btn active" id="btnModeAuto" onclick="setControlMode('auto')">🤖 Auto (Fuzzy)</button>
+            <button type="button" class="mode-btn" id="btnModeManual" onclick="setControlMode('manual')">🕹️ Manual</button>
+          </div>
         </div>
       </div>
 
@@ -566,7 +569,38 @@
   <!-- OVERLAY for mobile -->
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
 
-  <script src="script.js"></script>
+  <!-- AUTH LOGIN MODAL -->
+  <div class="auth-modal-overlay" id="authModal" aria-hidden="true">
+    <div class="auth-modal-card" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+      <div class="auth-modal-header">
+        <div class="auth-modal-icon">🔐</div>
+        <div>
+          <h3 class="auth-modal-title" id="authModalTitle">Login Kontrol Perangkat</h3>
+          <p class="auth-modal-subtitle">Masukkan username &amp; password untuk mengubah mode Auto/Manual dan mengendalikan aktuator.</p>
+        </div>
+      </div>
+      <form id="authForm">
+        <div class="auth-field">
+          <label for="authUsername">Username</label>
+          <input type="text" id="authUsername" placeholder="Masukkan username" autocomplete="username" required />
+        </div>
+        <div class="auth-field">
+          <label for="authPassword">Password</label>
+          <div class="password-input-wrap">
+            <input type="password" id="authPassword" placeholder="Masukkan password" autocomplete="current-password" required />
+            <button type="button" class="toggle-pass-btn" id="togglePasswordBtn" aria-label="Tampilkan password">👁️</button>
+          </div>
+        </div>
+        <div class="auth-error" id="authError" style="display:none;"></div>
+        <div class="auth-modal-actions">
+          <button type="button" class="auth-cancel-btn" id="authCancelBtn">Batal</button>
+          <button type="submit" class="auth-submit-btn">🔓 Masuk</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script src="script.js?v=3"></script>
 </body>
 
 </html>
